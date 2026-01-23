@@ -204,12 +204,12 @@ def rag_query(query, df, embeddings):
 # MAIN APP
 # ===============================
 def main():
-    st.title("📚 RAG Quote Retrieval (Railway-Safe)")
+    st.title("📚 RAG-Based Semantic Quote Retrieval")
 
     df = load_data()
     embeddings = build_embeddings(df["text"].tolist())
 
-    query = st.text_input("Ask something (life, wisdom, success)")
+    query = st.text_input("Ask something (quotes, authors, tags,)")
 
     if st.button("🔍 Search") and query.strip():
         result, sources = rag_query(query, df, embeddings)
