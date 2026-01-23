@@ -10,30 +10,25 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 import ast
 import numpy as np
 import pandas as pd
-import streamlit as st
+import streamlit as st 
 import faiss
-import torch
-
-from sentence_transformers import SentenceTransformer, InputExample, losses
-from torch.utils.data import DataLoader
-from sklearn.model_selection import train_test_split
+from sentence_transformers import SentenceTransformer
 
 # ==================================================
 # CONFIG
 # ==================================================
 CSV_PATH = "english_quotes.csv"
-BASE_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-FINETUNED_PATH = "./finetuned_quote_model"
+MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 TOP_K = 5
 
 # ==================================================
-# DATA PREPARATION
+# LOAD DATA
 # ==================================================
 @st.cache_resource
-def load_and_clean_data():
+def load_data():
     df = pd.read_csv(CSV_PATH)
 
-    df["quote"] = df["quote"].astype(str).str.strip()
+    df["quote"] = df["quote"].astype(str)
     df["author"] = df["author"].fillna("unknown")
     df["tags"] = df["tags"].fillna("[]")
 
@@ -44,85 +39,67 @@ def load_and_clean_data():
     return df
 
 # ==================================================
-# MODEL FINE-TUNING
+# LOAD MODEL
 # ==================================================
-def fine_tune_model(df):
-    if os.path.exists(FINETUNED_PATH):
-        return SentenceTransformer(FINETUNED_PATH)
-
-    model = SentenceTransformer(BASE_MODEL)
-
-    train_df, _ = train_test_split(df, test_size=0.9, random_state=42)
-
-    train_examples = [
-        InputExample(texts=[row["text"], row["quote"]])
-        for _, row in train_df.iterrows()
-    ]
-
-    dataloader = DataLoader(train_examples, shuffle=True, batch_size=16)
-    loss = losses.MultipleNegativesRankingLoss(model)
-
-    model.fit(
-        train_objectives=[(dataloader, loss)],
-        epochs=1,
-        warmup_steps=50,
-        show_progress_bar=True
-    )
-
-    model.save(FINETUNED_PATH)
-    return model
+@st.cache_resource
+def load_model():
+    return SentenceTransformer(MODEL_NAME)
 
 # ==================================================
 # FAISS INDEX
 # ==================================================
 @st.cache_resource
-def build_faiss_index(embeddings):
+def build_index(texts, model):
+    embeddings = model.encode(
+        texts,
+        normalize_embeddings=True,
+        show_progress_bar=True
+    )
+
     dim = embeddings.shape[1]
     index = faiss.IndexFlatIP(dim)
     index.add(embeddings)
-    return index
+
+    return index, embeddings
 
 # ==================================================
-# QUERY PARSING
+# QUERY PARSER
 # ==================================================
-def extract_query_constraints(query: str):
+def extract_constraints(query):
     q = query.lower()
-    author = None
-    tag = None
+    author, tag = None, None
 
     if "einstein" in q:
         author = "einstein"
     if "oscar wilde" in q:
         author = "oscar wilde"
-    if "tagged" in q:
-        tag = q.split("tagged")[-1].replace("'", "").strip()
     if "humor" in q:
         tag = "humor"
 
     return author, tag
 
 # ==================================================
-# RAG PIPELINE
+# RAG SEARCH
 # ==================================================
-def rag_query(query, df, model, index):
+def rag_search(query, df, model, index):
     q_emb = model.encode([query], normalize_embeddings=True)
-    scores, idx = index.search(q_emb, TOP_K * 3)
+    scores, ids = index.search(q_emb, TOP_K * 3)
 
-    retrieved = df.iloc[idx[0]].copy()
-    retrieved["score"] = scores[0]
+    results = df.iloc[ids[0]].copy()
+    results["score"] = scores[0]
 
-    author_filter, tag_filter = extract_query_constraints(query)
+    author, tag = extract_constraints(query)
 
-    if author_filter:
-        retrieved = retrieved[retrieved["author"].str.lower().str.contains(author_filter)]
+    if author:
+        results = results[results["author"].str.lower().str.contains(author)]
 
-    if tag_filter:
-        retrieved = retrieved[retrieved["tags"].str.lower().str.contains(tag_filter)]
+    if tag:
+        results = results[results["tags"].str.lower().str.contains(tag)]
 
-    retrieved = retrieved.head(TOP_K)
+    results = results.head(TOP_K)
 
     tags = []
-    for t in retrieved["tags"]:
+    for t in results["tags"]:
         try:
             tags.extend(ast.literal_eval(t))
         except:
@@ -130,55 +107,44 @@ def rag_query(query, df, model, index):
 
     structured = {
         "query": query,
-        "quotes": retrieved["quote"].tolist(),
-        "authors": list(set(retrieved["author"].tolist())),
+        "quotes": results["quote"].tolist(),
+        "authors": list(set(results["author"].tolist())),
         "tags": list(set(tags)),
-        "summary": f"{len(retrieved)} relevant quotes retrieved."
+        "summary": f"{len(results)} quotes retrieved"
     }
 
-    return structured, retrieved, retrieved["score"].values
+    return structured, results["score"].values
 
 # ==================================================
-# RAG EVALUATION
-# ==================================================
-def offline_rag_evaluation(query, scores):
-    return {
-        "avg_similarity": float(np.mean(scores)) if len(scores) else 0.0,
-        "max_similarity": float(np.max(scores)) if len(scores) else 0.0,
-        "retrieved_documents": len(scores)
-    }
-
-# ==================================================
-# STREAMLIT APP
+# STREAMLIT UI
 # ==================================================
 def main():
-    st.set_page_config(page_title="RAG Quote Retrieval", layout="wide")
-    st.title("📚 RAG-Based Semantic Quote Retrieval")
+    st.set_page_config("RAG Quote Search", layout="wide")
+    st.title("📚 RAG-Based Quote Retrieval")
 
-    with st.spinner("Loading dataset..."):
-        df = load_and_clean_data()
+    with st.spinner("Loading data..."):
+        df = load_data()
 
-    with st.spinner("Loading / Fine-tuning model..."):
-        model = fine_tune_model(df)
+    with st.spinner("Loading model..."):
+        model = load_model()
 
     with st.spinner("Building FAISS index..."):
-        embeddings = model.encode(
-            df["text"].tolist(),
-            normalize_embeddings=True,
-            show_progress_bar=True
-        )
-        index = build_faiss_index(embeddings)
+        index, _ = build_index(df["text"].tolist(), model)
 
-    query = st.text_input("Enter your query")
+    query = st.text_input("Ask a question")
 
-    if st.button("🔍 Search"):
-        result, sources, scores = rag_query(query, df, model, index)
+    if st.button("🔍 Search") and query:
+        result, scores = rag_search(query, df, model, index)
 
-        st.subheader("Structured Response")
+        st.subheader("Structured Output")
         st.json(result)
 
         st.subheader("RAG Evaluation")
-        st.json(offline_rag_evaluation(query, scores))
+        st.json({
+            "avg_similarity": float(np.mean(scores)) if len(scores) else 0,
+            "max_similarity": float(np.max(scores)) if len(scores) else 0,
+            "documents": len(scores)
+        })
 
 # ==================================================
 # ENTRY POINT
