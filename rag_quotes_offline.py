@@ -10,7 +10,7 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 import ast
 import numpy as np
 import pandas as pd
-import streamlit as st 
+import streamlit as st
 import faiss
 from sentence_transformers import SentenceTransformer
 
@@ -60,7 +60,7 @@ def build_index(texts, model):
     index = faiss.IndexFlatIP(dim)
     index.add(embeddings)
 
-    return index, embeddings
+    return index
 
 # ==================================================
 # QUERY PARSER
@@ -119,7 +119,7 @@ def rag_search(query, df, model, index):
 # STREAMLIT UI
 # ==================================================
 def main():
-    st.set_page_config("RAG Quote Search", layout="wide")
+    st.set_page_config(page_title="RAG Quote Search", layout="wide")
     st.title("📚 RAG-Based Quote Retrieval")
 
     with st.spinner("Loading data..."):
@@ -129,7 +129,7 @@ def main():
         model = load_model()
 
     with st.spinner("Building FAISS index..."):
-        index, _ = build_index(df["text"].tolist(), model)
+        index = build_index(df["text"].tolist(), model)
 
     query = st.text_input("Ask a question")
 
