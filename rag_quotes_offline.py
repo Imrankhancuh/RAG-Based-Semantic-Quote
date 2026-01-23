@@ -12,91 +12,72 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import faiss
+
 from sentence_transformers import SentenceTransformer
+from sklearn.preprocessing import normalize
 
 # ==================================================
 # CONFIG
 # ==================================================
 CSV_PATH = "english_quotes.csv"
-MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+MODEL_NAME = "sentence-transformers/paraphrase-MiniLM-L3-v2"
 TOP_K = 5
 
 # ==================================================
-# LOAD DATA
+# STREAMLIT CONFIG
 # ==================================================
-@st.cache_resource
+st.set_page_config(
+    page_title="RAG Quote Retrieval",
+    layout="wide"
+)
+
+# ==================================================
+# DATA LOADING
+# ==================================================
+@st.cache_data
 def load_data():
     df = pd.read_csv(CSV_PATH)
-
     df["quote"] = df["quote"].astype(str)
-    df["author"] = df["author"].fillna("unknown")
+    df["author"] = df["author"].fillna("Unknown")
     df["tags"] = df["tags"].fillna("[]")
 
-    df["text"] = df.apply(
-        lambda x: f"{x['quote']} Author: {x['author']} Tags: {x['tags']}",
-        axis=1
+    df["text"] = (
+        df["quote"] +
+        " Author: " + df["author"] +
+        " Tags: " + df["tags"]
     )
     return df
 
 # ==================================================
-# LOAD MODEL
+# MODEL LOADING (RUNTIME ONLY)
 # ==================================================
-@st.cache_resource
+@st.cache_resource(show_spinner=False)
 def load_model():
-    return SentenceTransformer(MODEL_NAME)
+    return SentenceTransformer(
+        MODEL_NAME,
+        device="cpu"
+    )
 
 # ==================================================
 # FAISS INDEX
 # ==================================================
-@st.cache_resource
-def build_index(texts, model):
-    embeddings = model.encode(
-        texts,
-        normalize_embeddings=True,
-        show_progress_bar=True
-    )
-
+@st.cache_resource(show_spinner=False)
+def build_index(embeddings):
     dim = embeddings.shape[1]
     index = faiss.IndexFlatIP(dim)
     index.add(embeddings)
-
     return index
 
 # ==================================================
-# QUERY PARSER
+# RAG QUERY
 # ==================================================
-def extract_constraints(query):
-    q = query.lower()
-    author, tag = None, None
+def rag_query(query, df, model, index):
+    q_emb = model.encode([query])
+    q_emb = normalize(q_emb)
 
-    if "einstein" in q:
-        author = "einstein"
-    if "oscar wilde" in q:
-        author = "oscar wilde"
-    if "humor" in q:
-        tag = "humor"
-
-    return author, tag
-
-# ==================================================
-# RAG SEARCH
-# ==================================================
-def rag_search(query, df, model, index):
-    q_emb = model.encode([query], normalize_embeddings=True)
-    scores, ids = index.search(q_emb, TOP_K * 3)
-
-    results = df.iloc[ids[0]].copy()
+    scores, idx = index.search(q_emb, TOP_K)
+    results = df.iloc[idx[0]].copy()
     results["score"] = scores[0]
-
-    author, tag = extract_constraints(query)
-
-    if author:
-        results = results[results["author"].str.lower().str.contains(author)]
-
-    if tag:
-        results = results[results["tags"].str.lower().str.contains(tag)]
-
-    results = results.head(TOP_K)
 
     tags = []
     for t in results["tags"]:
@@ -105,49 +86,44 @@ def rag_search(query, df, model, index):
         except:
             pass
 
-    structured = {
+    return {
         "query": query,
         "quotes": results["quote"].tolist(),
         "authors": list(set(results["author"].tolist())),
         "tags": list(set(tags)),
         "summary": f"{len(results)} quotes retrieved"
-    }
-
-    return structured, results["score"].values
+    }, results
 
 # ==================================================
-# STREAMLIT UI
+# MAIN APP
 # ==================================================
 def main():
-    st.set_page_config(page_title="RAG Quote Search", layout="wide")
     st.title("📚 RAG-Based Quote Retrieval")
 
-    with st.spinner("Loading data..."):
+    with st.spinner("Loading dataset..."):
         df = load_data()
 
-    with st.spinner("Loading model..."):
+    with st.spinner("Loading embedding model..."):
         model = load_model()
 
-    with st.spinner("Building FAISS index..."):
-        index = build_index(df["text"].tolist(), model)
+    with st.spinner("Building vector index..."):
+        embeddings = model.encode(df["text"].tolist(), show_progress_bar=False)
+        embeddings = normalize(embeddings)
+        index = build_index(embeddings)
 
-    query = st.text_input("Ask a question")
+    query = st.text_input("Ask something (e.g. wisdom, life, humor)")
 
-    if st.button("🔍 Search") and query:
-        result, scores = rag_search(query, df, model, index)
+    if st.button("🔍 Search") and query.strip():
+        response, sources = rag_query(query, df, model, index)
 
-        st.subheader("Structured Output")
-        st.json(result)
+        st.subheader("Structured Response")
+        st.json(response)
 
-        st.subheader("RAG Evaluation")
-        st.json({
-            "avg_similarity": float(np.mean(scores)) if len(scores) else 0,
-            "max_similarity": float(np.max(scores)) if len(scores) else 0,
-            "documents": len(scores)
-        })
+        st.subheader("Retrieved Quotes")
+        st.dataframe(
+            sources[["quote", "author", "score"]],
+            use_container_width=True
+        )
 
-# ==================================================
-# ENTRY POINT
-# ==================================================
 if __name__ == "__main__":
     main()
